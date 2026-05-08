@@ -141,6 +141,118 @@ class QueueJob(models.Model):
         if delayed_etas:
             self._cron_trigger(at=list(delayed_etas))
 
+    @api.model
+    def _requeue_dead_jobs(self):
+        """Re-pend jobs whose worker died mid-execution.
+
+        Ports queue_job.jobrunner.runner.JobRunner._query_requeue_dead_jobs
+        for the cron-based runner. Two adaptations vs. the daemon query:
+
+        1. ``COALESCE(date_started, date_enqueued)`` — the cron runner never
+           calls ``set_enqueued()``, so ``date_enqueued`` is NULL and the
+           daemon's bare ``date_enqueued < ...`` predicate would skip every
+           cron-runner job. ``date_started`` is set in ``set_started()``.
+
+        2. Outer ``id IN (... FOR NO KEY UPDATE SKIP LOCKED)`` guard. The
+           cron runner holds a row-level lock on ``queue_job`` itself for
+           the duration of ``_process`` (acquired by ``_acquire_one_job``'s
+           ``FOR NO KEY UPDATE``). We must not requeue a job currently
+           held by a live worker. Skip-locked excludes those.
+
+        Threshold (minutes) is configurable via ir.config_parameter
+        ``queue_job.dead_job_minutes`` (default 5). Pick a value larger
+        than the longest legitimate single-job runtime; a job genuinely
+        executing past the threshold will get an extra ``retry`` charged
+        against it but will not lose work — the next cron tick re-runs.
+        """
+        param = self.env["ir.config_parameter"].sudo().get_param(
+            "queue_job.dead_job_minutes", default="5",
+        )
+        try:
+            minutes = max(1, int(param))
+        except (TypeError, ValueError):
+            minutes = 5
+        self.env.cr.execute(
+            """
+            WITH dead AS (
+                SELECT id
+                FROM queue_job
+                WHERE state IN ('enqueued', 'started')
+                  AND COALESCE(date_started, date_enqueued)
+                      < (now() AT TIME ZONE 'utc' - (%s || ' minutes')::interval)
+                  AND (
+                      id IN (
+                          SELECT queue_job_id
+                          FROM queue_job_lock
+                          WHERE queue_job_lock.queue_job_id = queue_job.id
+                          FOR NO KEY UPDATE SKIP LOCKED
+                      )
+                      OR NOT EXISTS (
+                          SELECT 1
+                          FROM queue_job_lock
+                          WHERE queue_job_lock.queue_job_id = queue_job.id
+                      )
+                  )
+                FOR NO KEY UPDATE SKIP LOCKED
+            )
+            UPDATE queue_job qj
+            SET
+                state = CASE
+                    WHEN qj.max_retries IS NOT NULL
+                     AND qj.max_retries != 0
+                     AND qj.retry IS NOT NULL
+                     AND qj.retry > qj.max_retries
+                    THEN 'failed'
+                    ELSE 'pending'
+                END,
+                retry = CASE
+                    WHEN qj.state = 'started'
+                    THEN COALESCE(qj.retry, 0) + 1
+                    ELSE qj.retry
+                END,
+                exc_name = CASE
+                    WHEN qj.max_retries IS NOT NULL
+                     AND qj.max_retries != 0
+                     AND qj.retry IS NOT NULL
+                     AND qj.retry > qj.max_retries
+                    THEN 'JobFoundDead'
+                    ELSE qj.exc_name
+                END,
+                exc_info = CASE
+                    WHEN qj.max_retries IS NOT NULL
+                     AND qj.max_retries != 0
+                     AND qj.retry IS NOT NULL
+                     AND qj.retry > qj.max_retries
+                    THEN 'Job found dead after too many retries'
+                    ELSE qj.exc_info
+                END,
+                date_enqueued = NULL,
+                date_started = NULL,
+                worker_pid = NULL
+            FROM dead
+            WHERE qj.id = dead.id
+            RETURNING qj.uuid, qj.state
+            """,
+            (str(minutes),),
+        )
+        rows = self.env.cr.fetchall()
+        if not rows:
+            return 0
+        repended = sum(1 for _u, s in rows if s == "pending")
+        failed = sum(1 for _u, s in rows if s == "failed")
+        _logger.warning(
+            "requeue_dead_jobs: re-pended=%d failed=%d (threshold=%dm); uuids=%s",
+            repended, failed, minutes,
+            ", ".join(uuid for uuid, _s in rows),
+        )
+        # Wake the runner cron so re-pended jobs get picked up immediately.
+        if repended:
+            self.env["queue.job"].invalidate_model(
+                ["state", "retry", "date_enqueued", "date_started", "worker_pid"],
+            )
+            self._cron_trigger()
+        return len(rows)
+
     @api.model_create_multi
     def create(self, vals_list):
         # When jobs are created, also create the cron trigger
