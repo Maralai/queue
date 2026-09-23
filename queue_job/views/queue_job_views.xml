@@ -106,7 +106,7 @@
                                 string="Result"
                                 invisible="result == False"
                             >
-                                <field nolabel="1" name="result" />
+                                <field nolabel="1" name="result" colspan="2" />
                             </group>
                             <group
                                 name="exc_info"
@@ -329,5 +329,6 @@
                                'search_default_failed': 1}</field>
         <field name="view_id" ref="view_queue_job_tree" />
         <field name="search_view_id" ref="view_queue_job_search" />
+        <field name="path">queue-job</field>
     </record>
 </odoo>

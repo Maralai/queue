@@ -6,6 +6,7 @@ from odoo import SUPERUSER_ID, http
 from odoo.tests.common import HttpCase, tagged
 
 from ..controllers.main import RunJobController
+from ..runner_token import HEADER, runner_token
 
 
 @tagged("-at_install", "post_install")
@@ -43,7 +44,8 @@ class TestRunJobHttp(HttpCase):
 
         with mock.patch.object(RunJobController, "_acquire_job", classmethod(spy)):
             response = self.url_open(
-                f"/queue_job/runjob?db={self.env.cr.dbname}&job_uuid=stub"
+                f"/queue_job/runjob?db={self.env.cr.dbname}&job_uuid=stub",
+                headers={HEADER: runner_token("stub")},
             )
             response.raise_for_status()
 

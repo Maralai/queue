@@ -54,5 +54,6 @@
         <field name="view_mode">list,form</field>
         <field name="context">{}</field>
         <field name="view_id" ref="view_queue_job_channel_tree" />
+        <field name="path">queue-job-channel</field>
     </record>
 </odoo>

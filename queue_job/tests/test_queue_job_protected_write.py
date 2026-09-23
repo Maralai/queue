@@ -2,13 +2,15 @@
 # license lgpl-3.0 or later (http://www.gnu.org/licenses/lgpl.html)
 
 from odoo import exceptions
-from odoo.tests import common
+from odoo.tests import common, tagged
 from odoo.tools import mute_logger
 
 
+@tagged("post_install", "-at_install")
 class TestJobCreatePrivate(common.HttpCase):
     def test_create_error(self):
-        self.authenticate("admin", "admin")
+        login = self.env.ref("base.user_admin").login
+        self.authenticate(login, login)
         with self.assertRaises(common.JsonRpcException) as cm, mute_logger("odoo.http"):
             self.make_jsonrpc_request(
                 "/web/dataset/call_kw",

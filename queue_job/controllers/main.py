@@ -14,11 +14,12 @@ from werkzeug.exceptions import BadRequest, Forbidden
 
 from odoo import SUPERUSER_ID, api, http
 from odoo.service.model import PG_CONCURRENCY_ERRORS_TO_RETRY
-from odoo.tools import config
+from odoo.tools import config, consteq
 
 from ..delay import chain, group
 from ..exception import FailedJobError, RetryableJobError
 from ..job import ENQUEUED, Job
+from ..runner_token import HEADER, runner_token
 
 _logger = logging.getLogger(__name__)
 
@@ -215,6 +216,10 @@ class RunJobController(http.Controller):
         readonly=False,
     )
     def runjob(self, job_uuid, **kw):
+        presented = http.request.httprequest.headers.get(HEADER) or ""
+        expected = runner_token(job_uuid)
+        if not expected or not consteq(presented, expected):
+            return http.request.make_response("", status=403)
         http.request.update_env(user=SUPERUSER_ID)
         env = http.request.env
         job = self._acquire_job(env, job_uuid)

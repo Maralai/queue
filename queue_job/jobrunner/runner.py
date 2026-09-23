@@ -15,8 +15,8 @@ How does it work?
   added or updated in the queue_job table.
 * It maintains an in-memory priority queue of jobs that
   is populated from the queue_job tables in all databases.
-* It does not run jobs itself, but asks Odoo to run them through an
-  anonymous ``/queue_job/runjob`` HTTP request.
+* It does not run jobs itself, but asks Odoo to run them through a
+  ``/queue_job/runjob`` HTTP request carrying the runner token.
 """
 
 import logging
@@ -33,6 +33,7 @@ from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 import odoo
 from odoo.tools import config
 
+from ..runner_token import HEADER, runner_token
 from . import queue_job_config
 from .channels import ENQUEUED, NOT_DONE, ChannelManager
 
@@ -99,7 +100,13 @@ def _async_http_get(scheme, host, port, user, password, db_name, job_uuid):
             # we are not interested in the result, so we set a short timeout
             # but not too short so we trap and log hard configuration errors
             response = requests.get(
-                url, timeout=1, auth=auth, headers={"X-Odoo-Database": db_name}
+                url,
+                timeout=1,
+                auth=auth,
+                headers={
+                    "X-Odoo-Database": db_name,
+                    HEADER: runner_token(job_uuid),
+                },
             )
 
             # raise_for_status will result in either nothing, a Client Error
